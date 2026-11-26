@@ -51,6 +51,51 @@ export const GATEWAY_OPTIONS = [
   { value: 'decline', label: '网关明确拒绝' },
 ]
 
+export const ASSET_ELIGIBILITY = {
+  eligible: ['可普通出售', 'tag-green'],
+  inspection_held: ['查验占用中', 'tag-amber'],
+  title_disputed: ['权属争议', 'tag-red'],
+  not_for_sale: ['不具备出售资格', 'tag-red'],
+}
+
+export const AUTHORIZATION_STATUS = {
+  none: ['未登记授权', 'tag-gray'],
+  pending: ['待业主授权', 'tag-amber'],
+  authorized: ['已授权处置', 'tag-green'],
+  withdrawn: ['授权已撤回', 'tag-red'],
+}
+
+export const BID_KIND = {
+  single: '单件报价',
+  bundle: '不可拆打包报价',
+}
+
+export const BID_STATUS = {
+  submitted: ['报价有效', 'tag-blue'],
+  expired: ['已过期失效', 'tag-gray'],
+  awarded: ['已中标', 'tag-green'],
+  rejected: ['已失效', 'tag-red'],
+  superseded: ['落选被占用', 'tag-amber'],
+}
+
+export const SALE_STATUS = {
+  awarded: ['已成交待收款', 'tag-amber'],
+  payment_received: ['已收款待预约', 'tag-blue'],
+  pickup_scheduled: ['已签发提货凭证', 'tag-purple'],
+  handed_over: ['已交接（终态）', 'tag-green'],
+  cancelled: ['已解约', 'tag-gray'],
+}
+
+export const RETURN_KIND = {
+  owner_return: '业主返还（结清残值款）',
+  buyer_refund: '买方退款（解约）',
+}
+
+export const RETURN_STATUS = {
+  open: ['待办理', 'tag-amber'],
+  settled: ['已办结', 'tag-green'],
+}
+
 export function tag(map, key) {
   const entry = map[key] || [key, 'tag-gray']
   return { text: entry[0], cls: entry[1] }

@@ -29,4 +29,6 @@ def auth(client):
         "adjuster": login(client, "adjuster"),
         "zhao": login(client, "officer_zhao"),
         "qian": login(client, "officer_qian"),
+        "sun": login(client, "officer_sun"),
+        "li": login(client, "officer_li"),
     }

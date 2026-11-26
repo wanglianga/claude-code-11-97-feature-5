@@ -32,7 +32,8 @@
         <div class="money-card sub-card"><div class="v">¥{{ claim.money.cumulative_indemnity }}</div><div class="k">累计应赔额（扣一次免赔、受上限约束）</div></div>
         <div class="money-card sub-card"><div class="v" style="color:var(--ok)">¥{{ claim.money.succeeded_total }}</div><div class="k">已成功支付</div></div>
         <div class="money-card sub-card"><div class="v" style="color:var(--warn)">¥{{ claim.money.reserved_total }}</div><div class="k">在途/锁定占用（结果未知不释放）</div></div>
-        <div class="money-card sub-card"><div class="v" style="color:var(--primary)">¥{{ claim.money.remaining_liability }}</div><div class="k">剩余合同责任</div></div>
+        <div class="money-card sub-card"><div class="v" style="color:var(--primary)">¥{{ claim.money.remaining_liability }}</div><div class="k">剩余合同责任（已扣残值冲减）</div></div>
+        <div class="money-card sub-card"><div class="v" style="color:var(--ok)">¥{{ claim.money.salvage_offset_total }}</div><div class="k">残值成交款累计冲减</div></div>
         <div class="money-card sub-card"><div class="v">¥{{ claim.money.deductible }} / ¥{{ claim.money.limit_amount }}</div><div class="k">免赔额 / 上限</div></div>
       </div>
     </div>
@@ -60,6 +61,7 @@
     <div v-if="notice" class="alert alert-ok">{{ notice }}</div>
 
     <ItemsPanel :claim="claim" @changed="reload" @error="showError" />
+    <SalvagePanel :claim="claim" @changed="reload" @error="showError" />
     <OffersPanel :claim="claim" @changed="reload" @error="showError" />
     <BatchesPanel :claim="claim" @changed="reload" @error="showError" />
     <PaymentsPanel :claim="claim" @changed="reload" @error="showError" />
@@ -72,6 +74,7 @@ import { computed, onMounted, ref } from 'vue'
 import api from '../api'
 import { STAGE } from '../labels'
 import ItemsPanel from '../components/ItemsPanel.vue'
+import SalvagePanel from '../components/SalvagePanel.vue'
 import OffersPanel from '../components/OffersPanel.vue'
 import BatchesPanel from '../components/BatchesPanel.vue'
 import PaymentsPanel from '../components/PaymentsPanel.vue'

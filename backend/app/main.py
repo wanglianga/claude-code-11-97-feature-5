@@ -10,6 +10,7 @@ from .routers import (
     corrections_router,
     offers_router,
     payments_router,
+    salvage_router,
 )
 
 # 导入模型以注册 metadata
@@ -37,6 +38,7 @@ app.include_router(offers_router.router)
 app.include_router(batches_router.router)
 app.include_router(payments_router.router)
 app.include_router(corrections_router.router)
+app.include_router(salvage_router.router)
 
 
 @app.on_event("startup")

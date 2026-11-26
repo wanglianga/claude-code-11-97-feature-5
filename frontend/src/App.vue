@@ -17,10 +17,11 @@ import { useAuthStore } from './store'
 const auth = useAuthStore()
 const router = useRouter()
 const roleNames = {
-  reporter: '报案人',
+  reporter: '报案人（业主）',
   surveyor: '查勘员',
   adjuster: '理算员',
   pay_officer: '付款复核员',
+  salvage_officer: '残值专员',
 }
 const roleText = computed(() => roleNames[auth.role] || auth.role)
 

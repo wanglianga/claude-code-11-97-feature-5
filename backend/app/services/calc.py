@@ -53,12 +53,16 @@ class ClaimMoney:
     cumulative_indemnity: Decimal    # 累计应赔额（已扣一次免赔、受上限约束）
     succeeded_total: Decimal         # 已成功支付
     reserved_total: Decimal          # 已锁定待支付 + 结果未知在途付款占用
-    remaining_liability: Decimal     # 剩余合同责任 = 应赔 - 已付 - 在途占用
+    salvage_offset_total: Decimal    # 已交接残值成交款累计冲减的未付赔款
+    remaining_liability: Decimal     # 剩余合同责任 = 应赔 - 已付 - 在途占用 - 残值冲减
     deductible: Decimal
     limit_amount: Decimal
 
 
 def money_snapshot(db: Session, claim: Claim) -> ClaimMoney:
+    # 延迟导入：salvage 服务反向依赖本模块的 money_snapshot
+    from .salvage import salvage_offset_total
+
     approved_total = sum((it.approved_amount for it in recognized_items(db, claim.id)), D("0"))
     raw = approved_total - claim.policy.deductible
     cumulative = max(D("0"), raw)
@@ -72,12 +76,14 @@ def money_snapshot(db: Session, claim: Claim) -> ClaimMoney:
         elif p.status in RESERVING_STATUSES:
             reserved += p.amount
 
-    remaining = max(D("0"), cumulative - succeeded - reserved)
+    salvage_offset = salvage_offset_total(db, claim.id)
+    remaining = max(D("0"), cumulative - succeeded - reserved - salvage_offset)
     return ClaimMoney(
         approved_total=approved_total,
         cumulative_indemnity=cumulative,
         succeeded_total=succeeded,
         reserved_total=reserved,
+        salvage_offset_total=salvage_offset,
         remaining_liability=remaining,
         deductible=claim.policy.deductible,
         limit_amount=claim.policy.limit_amount,

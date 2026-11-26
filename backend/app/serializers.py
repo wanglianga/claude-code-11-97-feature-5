@@ -1,8 +1,10 @@
 """模型 → 可 JSON 序列化 dict。金额统一为字符串（Decimal 避免前端浮点误差）。"""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .enums import (
@@ -20,10 +22,21 @@ from .models import (
     Offer,
     Payment,
     Policy,
+    SalvageAsset,
+    SalvageAuthorization,
+    SalvageBid,
+    SalvageReturn,
+    SalvageSale,
+    SalvageSaleItem,
     SettlementBatch,
     User,
 )
 from .services.calc import money_snapshot, recognized_items, unresolved_items
+from .services.salvage import (
+    active_authorization,
+    award_options,
+    salvage_offset_total,
+)
 
 
 def money(v: Decimal | None) -> str | None:
@@ -265,6 +278,7 @@ def claim_detail(db: Session, claim: Claim) -> dict:
             "cumulative_indemnity": money(snap.cumulative_indemnity),
             "succeeded_total": money(snap.succeeded_total),
             "reserved_total": money(snap.reserved_total),
+            "salvage_offset_total": money(snap.salvage_offset_total),
             "remaining_liability": money(snap.remaining_liability),
         },
         "items": [item_out(db, it) for it in claim.items],
@@ -278,4 +292,171 @@ def claim_detail(db: Session, claim: Claim) -> dict:
         "progress": _stage_and_blockers(db, claim),
         "recognized_item_ids": [it.id for it in recognized_items(db, claim.id)],
         "unresolved_item_ids": [it.id for it in unresolved_items(db, claim.id)],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 残值出售与交接聚合
+# ---------------------------------------------------------------------------
+
+def _authorization_out(db: Session, asset: SalvageAsset) -> dict:
+    auth = active_authorization(db, asset.id)
+    latest = db.scalars(
+        select(SalvageAuthorization)
+        .where(SalvageAuthorization.asset_id == asset.id)
+        .order_by(SalvageAuthorization.id.desc())
+    ).first()
+    if latest is None:
+        return {"status": "none", "granted_by_name": None, "granted_at": None, "withdraw_note": None}
+    return {
+        "status": latest.status.value,
+        "granted_by_name": latest.granted_by_name,
+        "granted_at": latest.granted_at.isoformat() if latest.granted_at else None,
+        "withdrawn_at": latest.withdrawn_at.isoformat() if latest.withdrawn_at else None,
+        "withdraw_note": latest.withdraw_note,
+        "is_active": auth is not None,
+    }
+
+
+def salvage_asset_out(db: Session, asset: SalvageAsset) -> dict:
+    occupied = (
+        db.query(SalvageSaleItem.id)
+        .join(SalvageSale, SalvageSale.id == SalvageSaleItem.sale_id)
+        .filter(
+            SalvageSaleItem.asset_id == asset.id,
+            SalvageSale.status.in_(
+                ["awarded", "payment_received", "pickup_scheduled", "handed_over"]
+            ),
+        )
+        .first()
+        is not None
+    )
+    return {
+        "id": asset.id,
+        "code": asset.code,
+        "title": asset.title,
+        "owner_name": asset.owner_name,
+        "title_note": asset.title_note,
+        "min_recovery_price": money(asset.min_recovery_price),
+        "pickup_window": asset.pickup_window,
+        "inspection_held": asset.inspection_held,
+        "eligibility": asset.eligibility.value,
+        "occupied": occupied,
+        "authorization": _authorization_out(db, asset),
+    }
+
+
+def salvage_bid_out(db: Session, bid: SalvageBid) -> dict:
+    assets = []
+    for bi in bid.bid_items:
+        asset = db.get(SalvageAsset, bi.asset_id)
+        assets.append({"asset_id": asset.id, "asset_code": asset.code, "asset_title": asset.title})
+    return {
+        "id": bid.id,
+        "buyer_name": bid.buyer_name,
+        "kind": bid.kind.value,
+        "amount": money(bid.amount),
+        "expires_at": bid.expires_at.isoformat(),
+        "is_expired": bid.expires_at <= datetime.now(timezone.utc),
+        "indivisible_note": bid.indivisible_note,
+        "pickup_commitment": bid.pickup_commitment,
+        "status": bid.status.value,
+        "expire_reason": bid.expire_reason,
+        "created_at": bid.created_at.isoformat(),
+        "decided_at": bid.decided_at.isoformat() if bid.decided_at else None,
+        "assets": assets,
+    }
+
+
+def salvage_sale_out(db: Session, sale: SalvageSale) -> dict:
+    assets = []
+    for si in sale.sale_items:
+        asset = db.get(SalvageAsset, si.asset_id)
+        assets.append({"asset_id": asset.id, "asset_code": asset.code, "asset_title": asset.title})
+    return {
+        "id": sale.id,
+        "bid_id": sale.bid_id,
+        "kind": sale.kind.value,
+        "buyer_name": sale.buyer_name,
+        "amount": money(sale.amount),
+        "status": sale.status.value,
+        "award_rule": sale.award_rule,
+        "rule_note": sale.rule_note,
+        "paid_at": sale.paid_at.isoformat() if sale.paid_at else None,
+        "payment_ref": sale.payment_ref,
+        "pickup_appointment": sale.pickup_appointment,
+        "pickup_voucher_no": sale.pickup_voucher_no,
+        "scheduled_at": sale.scheduled_at.isoformat() if sale.scheduled_at else None,
+        "handed_over_at": sale.handed_over_at.isoformat() if sale.handed_over_at else None,
+        "handover_note": sale.handover_note,
+        "cancel_reason": sale.cancel_reason,
+        "assets": assets,
+        "allocations": [
+            {
+                "kind": a.kind,
+                "amount": money(a.amount),
+                "note": a.note,
+                "return_id": a.return_id,
+            }
+            for a in sale.allocations
+        ],
+        "events": [
+            {
+                "event_type": e.event_type,
+                "detail": e.detail,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in sale.events
+        ],
+    }
+
+
+def salvage_return_out(ret: SalvageReturn) -> dict:
+    return {
+        "id": ret.id,
+        "kind": ret.kind.value,
+        "amount": money(ret.amount),
+        "status": ret.status.value,
+        "reason": ret.reason,
+        "sale_id": ret.sale_id,
+        "created_at": ret.created_at.isoformat(),
+        "settled_at": ret.settled_at.isoformat() if ret.settled_at else None,
+    }
+
+
+def salvage_board(db: Session, claim_id: int) -> dict:
+    """残值办理全景数据。"""
+    assets = db.scalars(
+        select(SalvageAsset).where(SalvageAsset.claim_id == claim_id).order_by(SalvageAsset.code)
+    ).all()
+    bids = db.scalars(
+        select(SalvageBid).where(SalvageBid.claim_id == claim_id).order_by(SalvageBid.id)
+    ).all()
+    sales = db.scalars(
+        select(SalvageSale).where(SalvageSale.claim_id == claim_id).order_by(SalvageSale.id)
+    ).all()
+    returns = db.scalars(
+        select(SalvageReturn).where(SalvageReturn.claim_id == claim_id).order_by(SalvageReturn.id)
+    ).all()
+
+    offset_total = salvage_offset_total(db, claim_id)
+    return_total = sum(
+        (r.amount for r in returns if r.kind.value == "owner_return"), Decimal("0")
+    )
+    refund_total = sum(
+        (r.amount for r in returns if r.kind.value == "buyer_refund"), Decimal("0")
+    )
+
+    return {
+        "assets": [salvage_asset_out(db, a) for a in assets],
+        "bids": [salvage_bid_out(db, b) for b in bids],
+        "sales": [salvage_sale_out(db, s) for s in sales],
+        "returns": [salvage_return_out(r) for r in returns],
+        "summary": {
+            "offset_total": money(offset_total),
+            "owner_return_total": money(return_total),
+            "buyer_refund_total": money(refund_total),
+            "handed_over_count": sum(1 for s in sales if s.status.value == "handed_over"),
+        },
+        "award_options": award_options(db, claim_id),
     }

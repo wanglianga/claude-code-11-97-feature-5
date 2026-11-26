@@ -11,6 +11,7 @@ export const useAuthStore = defineStore('auth', {
     isSurveyor: (s) => s.user?.role === 'surveyor',
     isAdjuster: (s) => s.user?.role === 'adjuster',
     isPayOfficer: (s) => s.user?.role === 'pay_officer',
+    isSalvageOfficer: (s) => s.user?.role === 'salvage_officer',
   },
   actions: {
     setSession(token, user) {

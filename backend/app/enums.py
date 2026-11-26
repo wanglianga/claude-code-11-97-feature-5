@@ -2,10 +2,11 @@ import enum
 
 
 class Role(str, enum.Enum):
-    REPORTER = "reporter"        # 报案人
-    SURVEYOR = "surveyor"        # 查勘员
-    ADJUSTER = "adjuster"        # 理算员
-    PAY_OFFICER = "pay_officer"  # 付款复核员
+    REPORTER = "reporter"                  # 报案人（业主）
+    SURVEYOR = "surveyor"                  # 查勘员
+    ADJUSTER = "adjuster"                  # 理算员
+    PAY_OFFICER = "pay_officer"            # 付款复核员
+    SALVAGE_OFFICER = "salvage_officer"    # 残值专员
 
 
 class ItemStatus(str, enum.Enum):
@@ -54,3 +55,55 @@ class GatewayOutcome(str, enum.Enum):
     SUCCESS_RECEIPT_LOST = "success_receipt_lost"  # 成功但响应丢失
     LATE_SUCCESS = "late_success"      # 首次结果未知，稍后查询成功
     DECLINE = "decline"                # 明确拒绝
+
+
+# ---------------------------------------------------------------------------
+# 残值出售与交接领域
+# 理赔赔付不自动转移实物：残值专员须先取得业主处置授权，再组织竞价、成交、
+# 收款、提货交接，最后按案件残值约定冲减未付赔款或建立返还事项。
+# ---------------------------------------------------------------------------
+
+class AssetEligibility(str, enum.Enum):
+    """标的是否具备普通出售资格。查验未释放/权属争议/明确不可售者不能加入竞价。"""
+
+    ELIGIBLE = "eligible"                # 已释放，具备普通出售资格
+    INSPECTION_HELD = "inspection_held"  # 仍用于责任查验，暂未释放
+    TITLE_DISPUTED = "title_disputed"    # 权属争议中
+    NOT_FOR_SALE = "not_for_sale"        # 明确不具备普通出售资格
+
+
+class AuthorizationStatus(str, enum.Enum):
+    PENDING = "pending"        # 已逐件登记，待业主授权
+    AUTHORIZED = "authorized"  # 业主已出具处置授权
+    WITHDRAWN = "withdrawn"    # 业主撤回（仅未成交标的可撤回）
+
+
+class BidKind(str, enum.Enum):
+    SINGLE = "single"  # 单件报价，可分别成交、较早交付
+    BUNDLE = "bundle"  # 不可拆分打包报价，统一清算
+
+
+class BidStatus(str, enum.Enum):
+    SUBMITTED = "submitted"    # 已提交，在截止时间内可被确认
+    EXPIRED = "expired"        # 超过截止时间未确认，失效
+    AWARDED = "awarded"        # 已中标确认
+    REJECTED = "rejected"      # 被拒绝/因授权撤回等原因失效
+    SUPERSEDED = "superseded"  # 落选或所含标的被其他中标方案占用
+
+
+class SaleStatus(str, enum.Enum):
+    AWARDED = "awarded"                    # 已成交，待买方付款
+    PAYMENT_RECEIVED = "payment_received"  # 已收款，待预约提取
+    PICKUP_SCHEDULED = "pickup_scheduled"  # 已预约提取，提货凭证已签发
+    HANDED_OVER = "handed_over"            # 实物交接核验完成（终态，不因更高报价撤销）
+    CANCELLED = "cancelled"                # 双方同意解约
+
+
+class ReturnKind(str, enum.Enum):
+    OWNER_RETURN = "owner_return"  # 案件已结清后的残值款返还业主（不回写历史赔款）
+    BUYER_REFUND = "buyer_refund"  # 解约后向买方退还已收成交款
+
+
+class ReturnStatus(str, enum.Enum):
+    OPEN = "open"        # 返还义务已产生，待办理
+    SETTLED = "settled"  # 已返还办结

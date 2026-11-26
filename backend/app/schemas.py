@@ -107,4 +107,77 @@ class CorrectionProcessIn(BaseModel):
     process_note: str
 
 
+# ---------------------------------------------------------------------------
+# 残值出售与交接
+# ---------------------------------------------------------------------------
+
+class SalvageAssetIn(BaseModel):
+    """残值专员逐件登记标的。"""
+
+    code: str
+    title: str
+    owner_name: str
+    title_note: str = ""
+    min_recovery_price: Decimal = Field(ge=0)
+    pickup_window: str = ""
+    inspection_held: bool = False
+    eligibility: Literal[
+        "eligible", "inspection_held", "title_disputed", "not_for_sale"
+    ] = "eligible"
+
+
+class AssetEligibilityIn(BaseModel):
+    eligibility: Literal[
+        "eligible", "inspection_held", "title_disputed", "not_for_sale"
+    ]
+    note: str = ""
+
+
+class AuthorizationIn(BaseModel):
+    scope_note: str = ""
+    granted_by_name: str = ""
+
+
+class AuthorizationWithdrawIn(BaseModel):
+    withdraw_note: str = ""
+
+
+class SalvageBidIn(BaseModel):
+    """买方在本地模拟入口提交报价。"""
+
+    buyer_name: str
+    kind: Literal["single", "bundle"]
+    amount: Decimal = Field(ge=0)
+    asset_codes: list[str]  # 所含标的；bundle 时为不可拆包的整组标的
+    expires_in_minutes: int = Field(gt=0, le=60 * 24 * 30)
+    indivisible_note: str = ""
+    pickup_commitment: str = ""
+
+
+class AwardIn(BaseModel):
+    """专员确认中标；bid_ids 给出本次统一中标的报价集合（单件各一笔或打包一笔）。"""
+
+    bid_ids: list[int]
+
+
+class SalePaymentIn(BaseModel):
+    payment_ref: str = ""
+
+
+class PickupScheduleIn(BaseModel):
+    pickup_appointment: str
+
+
+class HandoverIn(BaseModel):
+    handover_note: str = ""
+
+
+class SaleCancelIn(BaseModel):
+    cancel_reason: str
+
+
+class ReturnSettleIn(BaseModel):
+    note: str = ""
+
+
 TokenOut.model_rebuild()

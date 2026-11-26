@@ -12,8 +12,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .database import Base, SessionLocal, engine
-from .enums import ItemStatus, MaterialStatus, Role
-from .models import Claim, LossItem, Material, Policy, User
+from .enums import AssetEligibility, AuthorizationStatus, ItemStatus, MaterialStatus, Role
+from .models import (
+    Claim,
+    LossItem,
+    Material,
+    Policy,
+    SalvageAsset,
+    SalvageAuthorization,
+    User,
+)
 from .services.auth import hash_password
 
 SEED_USERS = [
@@ -22,7 +30,70 @@ SEED_USERS = [
     ("adjuster", "王理算", Role.ADJUSTER, "test1234"),
     ("officer_zhao", "赵复核", Role.PAY_OFFICER, "test1234"),
     ("officer_qian", "钱复核", Role.PAY_OFFICER, "test1234"),
+    ("officer_sun", "孙残值", Role.SALVAGE_OFFICER, "test1234"),
+    ("officer_li", "李残值", Role.SALVAGE_OFFICER, "test1234"),
 ]
+
+# 残值标的演示数据：A/B 具备出售资格（底价 7000/6000），C 有权属争议不能加入竞价
+SALVAGE_ASSET_SPECS = [
+    {
+        "code": "A",
+        "title": "受损空调与家用电器残值",
+        "price": 7000,
+        "eligibility": AssetEligibility.ELIGIBLE,
+        "pickup_window": "工作日 09:00-17:00（小区临时堆放点）",
+        "title_note": "业主购置发票与现场清点单一致，权属登记为张报案",
+    },
+    {
+        "code": "B",
+        "title": "受损家具与可回收建材残值",
+        "price": 6000,
+        "eligibility": AssetEligibility.ELIGIBLE,
+        "pickup_window": "工作日 14:00-18:00（须配合物业搬运通道）",
+        "title_note": "家具与拆除建材归属业主，部分材料可能继续用于责任查验",
+    },
+    {
+        "code": "C",
+        "title": "权属待确认的寄存物品",
+        "price": 1000,
+        "eligibility": AssetEligibility.TITLE_DISPUTED,
+        "pickup_window": "暂不开放提取",
+        "title_note": "邻居主张该寄存物为其所有，权属争议未决，不具备普通出售资格",
+    },
+]
+
+
+def _seed_salvage_assets(db: Session, claim: Claim, users: dict[str, User]) -> None:
+    """幂等写入残值标的与待授权记录。"""
+    for spec in SALVAGE_ASSET_SPECS:
+        existing = db.scalar(
+            select(SalvageAsset).where(
+                SalvageAsset.claim_id == claim.id, SalvageAsset.code == spec["code"]
+            )
+        )
+        if existing is not None:
+            continue
+        asset = SalvageAsset(
+            claim_id=claim.id,
+            code=spec["code"],
+            title=spec["title"],
+            owner_name="张报案",
+            title_note=spec["title_note"],
+            min_recovery_price=spec["price"],
+            pickup_window=spec["pickup_window"],
+            inspection_held=spec["eligibility"] == AssetEligibility.INSPECTION_HELD,
+            eligibility=spec["eligibility"],
+        )
+        db.add(asset)
+        db.flush()
+        db.add(
+            SalvageAuthorization(
+                asset_id=asset.id,
+                status=AuthorizationStatus.PENDING,
+                scope_note="待业主出具处置授权",
+                registered_by_id=users["officer_sun"].id,
+            )
+        )
 
 
 def seed_all(db: Session) -> None:
@@ -40,7 +111,10 @@ def seed_all(db: Session) -> None:
         users[username] = existing
     db.flush()
 
-    if db.scalar(select(Claim).where(Claim.claim_no == "CLM-2026-1120-01")):
+    existing_claim = db.scalar(select(Claim).where(Claim.claim_no == "CLM-2026-1120-01"))
+    if existing_claim is not None:
+        # 兼容旧库：报案已存在时仍补齐残值标的（幂等），不破坏既有业务数据
+        _seed_salvage_assets(db, existing_claim, users)
         db.commit()
         return
 
@@ -121,6 +195,7 @@ def seed_all(db: Session) -> None:
             )
         )
 
+    _seed_salvage_assets(db, claim, users)
     db.commit()
 
 
@@ -136,4 +211,4 @@ def reset_and_seed() -> None:
 
 if __name__ == "__main__":
     reset_and_seed()
-    print("种子数据已写入：保单 POL-EQ-2026-0088 / 报案 CLM-2026-1120-01 / 5 个角色账号")
+    print("种子数据已写入：保单 POL-EQ-2026-0088 / 报案 CLM-2026-1120-01 / 7 个角色账号 / 残值标的 A、B、C")

@@ -20,13 +20,20 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
 from .enums import (
+    AssetEligibility,
+    AuthorizationStatus,
     BatchStatus,
+    BidKind,
+    BidStatus,
     CorrectionStatus,
     ItemStatus,
     MaterialStatus,
     OfferStatus,
     PaymentStatus,
+    ReturnKind,
+    ReturnStatus,
     Role,
+    SaleStatus,
 )
 
 
@@ -101,6 +108,18 @@ class Claim(Base):
     )
     payments: Mapped[list["Payment"]] = relationship(
         back_populates="claim", cascade="all, delete-orphan", order_by="Payment.id"
+    )
+    salvage_assets: Mapped[list["SalvageAsset"]] = relationship(
+        back_populates="claim", cascade="all, delete-orphan", order_by="SalvageAsset.id"
+    )
+    salvage_bids: Mapped[list["SalvageBid"]] = relationship(
+        back_populates="claim", cascade="all, delete-orphan", order_by="SalvageBid.id"
+    )
+    salvage_sales: Mapped[list["SalvageSale"]] = relationship(
+        back_populates="claim", cascade="all, delete-orphan", order_by="SalvageSale.id"
+    )
+    salvage_returns: Mapped[list["SalvageReturn"]] = relationship(
+        back_populates="claim", cascade="all, delete-orphan", order_by="SalvageReturn.id"
     )
 
 
@@ -277,3 +296,200 @@ class CorrectionCase(Base):
     processed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# 残值出售与交接
+# 理赔赔付不自动转移实物：先取得业主逐件处置授权，再竞价、确认成交、收款、
+# 预约提取、核验交接，最后冲减未付赔款或建立返还事项。
+# ---------------------------------------------------------------------------
+
+class SalvageAsset(Base):
+    """残值标的（逐件登记权属、最低回收价、可提取时段、责任查验占用与出售资格）。"""
+
+    __tablename__ = "salvage_assets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(32), index=True)  # 标的编号，如 A / B
+    title: Mapped[str] = mapped_column(String(255))
+    owner_name: Mapped[str] = mapped_column(String(64))       # 权属登记的业主
+    title_note: Mapped[str] = mapped_column(Text, default="")  # 权属凭证/登记说明
+    min_recovery_price: Mapped[Decimal] = mapped_column(Numeric(12, 2))  # 最低回收价（底价）
+    pickup_window: Mapped[str] = mapped_column(String(255), default="")  # 可提取时段（文本登记）
+    inspection_held: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # 是否仍用于责任查验
+    eligibility: Mapped[AssetEligibility] = mapped_column(pg_enum(AssetEligibility, "asset_eligibility"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    claim: Mapped[Claim] = relationship(back_populates="salvage_assets")
+    authorizations: Mapped[list["SalvageAuthorization"]] = relationship(
+        back_populates="asset", cascade="all, delete-orphan", order_by="SalvageAuthorization.id"
+    )
+
+    __table_args__ = (UniqueConstraint("claim_id", "code", name="uq_salvage_asset_code"),)
+
+
+class SalvageAuthorization(Base):
+    """业主对单件标的的处置授权；撤回仅在未成交时有效，失效授权不能签发提货凭证。"""
+
+    __tablename__ = "salvage_authorizations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    asset_id: Mapped[int] = mapped_column(ForeignKey("salvage_assets.id", ondelete="CASCADE"), index=True)
+    status: Mapped[AuthorizationStatus] = mapped_column(
+        pg_enum(AuthorizationStatus, "authorization_status"),
+        default=AuthorizationStatus.PENDING,
+        server_default=AuthorizationStatus.PENDING.value,
+    )
+    scope_note: Mapped[str] = mapped_column(Text, default="")  # 授权范围/条件
+    granted_by_name: Mapped[str] = mapped_column(String(64), default="")
+    registered_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    granted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdraw_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    asset: Mapped[SalvageAsset] = relationship(back_populates="authorizations")
+
+
+class SalvageBid(Base):
+    """买方在本地模拟入口提交的报价：有截止时间、含标的清单、不可拆包条件与提取承诺。"""
+
+    __tablename__ = "salvage_bids"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    buyer_name: Mapped[str] = mapped_column(String(64), index=True)
+    kind: Mapped[BidKind] = mapped_column(pg_enum(BidKind, "bid_kind"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    indivisible_note: Mapped[str] = mapped_column(Text, default="")  # 不可拆包条件
+    pickup_commitment: Mapped[str] = mapped_column(Text, default="")  # 提取承诺
+    status: Mapped[BidStatus] = mapped_column(
+        pg_enum(BidStatus, "bid_status"),
+        default=BidStatus.SUBMITTED,
+        server_default=BidStatus.SUBMITTED.value,
+    )
+    expire_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    claim: Mapped[Claim] = relationship(back_populates="salvage_bids")
+    bid_items: Mapped[list["SalvageBidItem"]] = relationship(
+        back_populates="bid", cascade="all, delete-orphan", order_by="SalvageBidItem.id"
+    )
+
+
+class SalvageBidItem(Base):
+    __tablename__ = "salvage_bid_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bid_id: Mapped[int] = mapped_column(ForeignKey("salvage_bids.id", ondelete="CASCADE"), index=True)
+    asset_id: Mapped[int] = mapped_column(ForeignKey("salvage_assets.id"))
+
+    bid: Mapped[SalvageBid] = relationship(back_populates="bid_items")
+
+
+class SalvageSale(Base):
+    """成交单：中标报价落地后的收款、预约提取、提货凭证与实物交接核验。"""
+
+    __tablename__ = "salvage_sales"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    bid_id: Mapped[int] = mapped_column(ForeignKey("salvage_bids.id"))
+    kind: Mapped[BidKind] = mapped_column(pg_enum(BidKind, "bid_kind"))
+    buyer_name: Mapped[str] = mapped_column(String(64))
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    status: Mapped[SaleStatus] = mapped_column(pg_enum(SaleStatus, "sale_status"))
+    award_rule: Mapped[str] = mapped_column(String(32))  # separate / bundle，采用的成交规则
+    rule_note: Mapped[str] = mapped_column(Text, default="")
+    officer_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payment_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pickup_appointment: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pickup_voucher_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    handover_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    handed_over_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    claim: Mapped[Claim] = relationship(back_populates="salvage_sales")
+    sale_items: Mapped[list["SalvageSaleItem"]] = relationship(
+        back_populates="sale", cascade="all, delete-orphan", order_by="SalvageSaleItem.id"
+    )
+    allocations: Mapped[list["SalvageProceedsAllocation"]] = relationship(
+        back_populates="sale", cascade="all, delete-orphan", order_by="SalvageProceedsAllocation.id"
+    )
+    events: Mapped[list["SalvageEvent"]] = relationship(
+        back_populates="sale", cascade="all, delete-orphan", order_by="SalvageEvent.id"
+    )
+
+
+class SalvageSaleItem(Base):
+    __tablename__ = "salvage_sale_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sale_id: Mapped[int] = mapped_column(ForeignKey("salvage_sales.id", ondelete="CASCADE"), index=True)
+    asset_id: Mapped[int] = mapped_column(ForeignKey("salvage_assets.id"))
+
+    sale: Mapped[SalvageSale] = relationship(back_populates="sale_items")
+
+
+class SalvageProceedsAllocation(Base):
+    """成交款清算去向：冲减尚未支付赔款（案件未结清）或返还事项（案件已结清）。"""
+
+    __tablename__ = "salvage_proceeds_allocations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sale_id: Mapped[int] = mapped_column(ForeignKey("salvage_sales.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))  # offset_indemnity / owner_return
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    note: Mapped[str] = mapped_column(Text, default="")
+    return_id: Mapped[int | None] = mapped_column(ForeignKey("salvage_returns.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    sale: Mapped[SalvageSale] = relationship(back_populates="allocations")
+
+
+class SalvageReturn(Base):
+    """返还事项：案件已结清时残值款另建返还，不回写历史赔款；或解约后向买方退款。"""
+
+    __tablename__ = "salvage_returns"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[ReturnKind] = mapped_column(pg_enum(ReturnKind, "return_kind"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    status: Mapped[ReturnStatus] = mapped_column(
+        pg_enum(ReturnStatus, "return_status"),
+        default=ReturnStatus.OPEN,
+        server_default=ReturnStatus.OPEN.value,
+    )
+    reason: Mapped[str] = mapped_column(Text, default="")
+    sale_id: Mapped[int | None] = mapped_column(ForeignKey("salvage_sales.id"), nullable=True)
+    opened_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    settled_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    claim: Mapped[Claim] = relationship(back_populates="salvage_returns")
+
+
+class SalvageEvent(Base):
+    """残值流程审计轨迹（授权、报价、成交、收款、提货凭证、交接、清算、解约）。"""
+
+    __tablename__ = "salvage_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sale_id: Mapped[int | None] = mapped_column(ForeignKey("salvage_sales.id", ondelete="CASCADE"), nullable=True)
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("salvage_assets.id", ondelete="CASCADE"), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(48))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    sale: Mapped[SalvageSale | None] = relationship(back_populates="events")
